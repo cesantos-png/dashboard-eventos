@@ -5,7 +5,8 @@
  * Quem pode abrir o painel é definido na implantação (Implantar → Gerenciar implantações).
  */
 
-const SHEET_ID   = '1YpbQ2k3uSBfVhu4Ryfp8ZNH4HJwfIR2qQjHhuz9Hy4o';
+// Este script deve ficar vinculado à planilha (criado por Extensões → Apps Script dentro dela).
+// Assim ele só tem acesso a essa planilha, e não a todas as planilhas da conta.
 const SHEET_NAME = 'Base';
 
 /** Serve a página do painel. */
@@ -21,7 +22,9 @@ function doGet() {
  * a primeira linha é o cabeçalho.
  */
 function getSheetValues() {
-  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(SHEET_NAME);
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('Script não está vinculado à planilha (crie-o por Extensões → Apps Script)');
+  const sheet = ss.getSheetByName(SHEET_NAME);
   if (!sheet) throw new Error('Aba "' + SHEET_NAME + '" não encontrada');
   return sheet.getDataRange().getDisplayValues();
 }

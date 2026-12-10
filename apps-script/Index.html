@@ -2,11 +2,10 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
+<base target="_top">
 <title>Dashboard do Evento</title>
-<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.js"></script>
-<script src="https://accounts.google.com/gsi/client"></script>
 <style>
   :root{
     --bg:#ffffff;
@@ -114,7 +113,7 @@
   <img src="https://drive.google.com/thumbnail?id=1LfX2z5tfCOmrxV4S58ZvRlucQM74xtj6&sz=w1000" alt="AHI">
   <div>
     <h1>Registros de Cadastros</h1>
-    <p>Dados lidos diretamente da planilha Google Sheets (acesso com login da empresa). O painel se atualiza automaticamente.</p>
+    <p>Dados lidos diretamente da planilha Google Sheets (acesso restrito à conta da empresa). O painel se atualiza automaticamente.</p>
   </div>
 </header>
 
@@ -122,16 +121,13 @@
 
   <div id="statusBar">
     <span><span class="dot" id="statusDot"></span><span id="statusText">Carregando dados da planilha…</span></span>
-    <span>
-      <button id="loginBtn" hidden>Entrar com Google</button>
-      <button id="refreshBtn">Atualizar agora</button>
-    </span>
+    <button id="refreshBtn">Atualizar agora</button>
   </div>
 
   <div id="errorBox">
     <b>Não foi possível ler a planilha automaticamente.</b>
-    Clique em "Entrar com Google" usando sua conta da empresa. Sua conta precisa ter
-    acesso (pelo menos Leitor) à planilha no Google Drive.
+    Clique em "Atualizar agora" para tentar de novo. Se o erro continuar, avise o responsável
+    pelo painel.
     Como alternativa, carregue o arquivo manualmente:
     <br><input type="file" id="fileInput" accept=".xlsx,.xls,.csv">
   </div>
@@ -186,16 +182,7 @@
 
 <script>
 // -------- configuração da fonte de dados --------
-const SHEET_ID     = '1YpbQ2k3uSBfVhu4Ryfp8ZNH4HJwfIR2qQjHhuz9Hy4o';
-const SHEET_NAME    = 'Base';
-const API_URL       = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent(SHEET_NAME)}`;
-
-// -------- login Google (OAuth) --------
-// ID do cliente OAuth (tipo "Aplicativo da Web") criado no Google Cloud Console.
-// Não é segredo: pode ficar no código. O acesso aos dados depende do login de quem abre o painel.
-const CLIENT_ID      = 'COLE_AQUI_O_CLIENT_ID.apps.googleusercontent.com';
-const ALLOWED_DOMAIN = 'ahi.com.br'; // sugere contas da empresa na tela de login
-const SCOPE          = 'https://www.googleapis.com/auth/spreadsheets.readonly';
+const SHEET_NAME    = 'Base'; // usado só no carregamento manual de arquivo e nas mensagens
 const REFRESH_MS    = 60000; // atualiza sozinho a cada 60s
 
 // -------- referências de elementos --------
@@ -207,13 +194,8 @@ let chartTipo, chartHotel;
 let autoTimer;
 let lastCsvText = null;   // último conteúdo já renderizado, para só re-renderizar quando mudar
 let lastRenderAt = null;
-let tokenClient;
-let accessToken = null;
-let tokenExpiresAt = 0;
-const loginBtn = document.getElementById('loginBtn');
 
 document.getElementById('refreshBtn').addEventListener('click', () => loadFromSheet());
-loginBtn.addEventListener('click', () => tokenClient && tokenClient.requestAccessToken());
 fileInput.addEventListener('change', e => { if (e.target.files.length) loadFromFile(e.target.files[0]); });
 
 // -------- abas --------
@@ -232,59 +214,21 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
   });
 });
 
-// -------- autenticação --------
-function initAuth(){
-  if (!window.google || !google.accounts || !google.accounts.oauth2) {
-    showLoginNeeded('Não foi possível carregar o login do Google');
-    return;
-  }
-  tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: CLIENT_ID,
-    scope: SCOPE,
-    hosted_domain: ALLOWED_DOMAIN,
-    callback: (resp) => {
-      if (resp.error) { showLoginNeeded('Login não concluído: ' + resp.error); return; }
-      accessToken = resp.access_token;
-      // o token do Google dura ~1h; considera vencido um minuto antes
-      tokenExpiresAt = Date.now() + (Number(resp.expires_in) - 60) * 1000;
-      loginBtn.hidden = true;
-      loadFromSheet();
-    },
-    error_callback: (err) => showLoginNeeded('Login cancelado ou bloqueado (' + (err.type || 'erro') + ')'),
+// -------- leitura da planilha (executada no servidor do Apps Script) --------
+function fetchSheetValues(){
+  return new Promise((resolve, reject) => {
+    google.script.run
+      .withSuccessHandler(resolve)
+      .withFailureHandler(err => reject(new Error(err && err.message ? err.message : String(err))))
+      .getSheetValues();
   });
-  showLoginNeeded();
 }
 
-function showLoginNeeded(motivo){
-  clearTimeout(autoTimer);
-  accessToken = null;
-  loginBtn.hidden = false;
-  statusDot.className = motivo ? 'dot err' : 'dot';
-  statusText.textContent = motivo
-    ? motivo + ' — clique em "Entrar com Google"'
-    : 'Clique em "Entrar com Google" para carregar os dados da planilha';
-  if (motivo) errorBox.style.display = 'block';
-}
-
-// -------- carregamento a partir do Google Sheets (API autenticada) --------
 async function loadFromSheet(){
-  if (!accessToken || Date.now() > tokenExpiresAt) {
-    showLoginNeeded(accessToken ? 'Sessão expirada' : '');
-    return;
-  }
   statusDot.className = 'dot';
   statusText.textContent = 'Verificando planilha…';
   try {
-    const res = await fetch(API_URL, {
-      headers: { Authorization: 'Bearer ' + accessToken },
-      cache: 'no-store',
-    });
-    if (res.status === 401) { showLoginNeeded('Sessão expirada'); return; }
-    if (res.status === 403) throw new Error('sua conta não tem acesso à planilha');
-    if (res.status === 400 || res.status === 404) throw new Error('planilha ou aba "' + SHEET_NAME + '" não encontrada');
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-
-    const values = (await res.json()).values || [];
+    const values = await fetchSheetValues();
     const snapshot = JSON.stringify(values);
 
     const now = new Date();
@@ -456,7 +400,7 @@ function renderDashboard(rows){
 }
 
 // -------- início --------
-initAuth();
+loadFromSheet();
 </script>
 
 </body>

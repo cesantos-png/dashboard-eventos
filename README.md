@@ -9,9 +9,9 @@ contas da empresa.
 
 | Arquivo | O que é |
 |---|---|
-| `apps-script/Code.gs` | Código do servidor: serve a página e lê a planilha (`SHEET_ID`, `SHEET_NAME`). |
+| `apps-script/Code.gs` | Código do servidor: serve a página e lê a aba `SHEET_NAME` da planilha à qual o script está vinculado. |
 | `apps-script/Index.html` | O painel (HTML, CSS e JavaScript). |
-| `apps-script/appsscript.json` | Manifesto: fuso horário, permissão somente leitura e configuração do Web App. |
+| `apps-script/appsscript.json` | Manifesto: fuso horário, permissão restrita à própria planilha e configuração do Web App. |
 
 ## Como publicar (primeira vez)
 
@@ -20,7 +20,8 @@ contas da empresa.
 3. Clique em **+ → HTML**, dê o nome `Index` (exatamente assim) e cole o conteúdo de `apps-script/Index.html`.
 4. (Opcional, recomendado) Em **Configurações do projeto**, marque
    *"Mostrar o arquivo de manifesto appsscript.json"* e cole o conteúdo de
-   `apps-script/appsscript.json`. Isso limita o script a **somente leitura** de planilhas.
+   `apps-script/appsscript.json`. Isso limita o script a acessar **só esta planilha**
+   (e não todas as planilhas da sua conta).
 5. **Implantar → Nova implantação → tipo: App da Web**:
    - **Executar como:** Eu
    - **Quem pode acessar:** Qualquer pessoa em ahi.com.br

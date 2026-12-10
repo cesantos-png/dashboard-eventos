@@ -6,6 +6,7 @@
 <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.js"></script>
+<script src="https://accounts.google.com/gsi/client"></script>
 <style>
   :root{
     --bg:#ffffff;
@@ -113,7 +114,7 @@
   <img src="https://drive.google.com/thumbnail?id=1LfX2z5tfCOmrxV4S58ZvRlucQM74xtj6&sz=w1000" alt="AHI">
   <div>
     <h1>Registros de Cadastros</h1>
-    <p>Dados lidos diretamente da planilha Google Sheets. O painel se atualiza automaticamente.</p>
+    <p>Dados lidos diretamente da planilha Google Sheets (acesso com login da empresa). O painel se atualiza automaticamente.</p>
   </div>
 </header>
 
@@ -121,13 +122,16 @@
 
   <div id="statusBar">
     <span><span class="dot" id="statusDot"></span><span id="statusText">Carregando dados da planilha…</span></span>
-    <button id="refreshBtn">Atualizar agora</button>
+    <span>
+      <button id="loginBtn" hidden>Entrar com Google</button>
+      <button id="refreshBtn">Atualizar agora</button>
+    </span>
   </div>
 
   <div id="errorBox">
     <b>Não foi possível ler a planilha automaticamente.</b>
-    Verifique se ela está compartilhada como "Qualquer pessoa com o link — Leitor"
-    (Compartilhar → Acesso geral) e clique em "Atualizar agora".
+    Clique em "Entrar com Google" usando sua conta da empresa. Sua conta precisa ter
+    acesso (pelo menos Leitor) à planilha no Google Drive.
     Como alternativa, carregue o arquivo manualmente:
     <br><input type="file" id="fileInput" accept=".xlsx,.xls,.csv">
   </div>
@@ -184,7 +188,14 @@
 // -------- configuração da fonte de dados --------
 const SHEET_ID     = '1YpbQ2k3uSBfVhu4Ryfp8ZNH4HJwfIR2qQjHhuz9Hy4o';
 const SHEET_NAME    = 'Base';
-const CSV_URL       = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(SHEET_NAME)}`;
+const API_URL       = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent(SHEET_NAME)}`;
+
+// -------- login Google (OAuth) --------
+// ID do cliente OAuth (tipo "Aplicativo da Web") criado no Google Cloud Console.
+// Não é segredo: pode ficar no código. O acesso aos dados depende do login de quem abre o painel.
+const CLIENT_ID      = 'COLE_AQUI_O_CLIENT_ID.apps.googleusercontent.com';
+const ALLOWED_DOMAIN = 'ahi.com.br'; // sugere contas da empresa na tela de login
+const SCOPE          = 'https://www.googleapis.com/auth/spreadsheets.readonly';
 const REFRESH_MS    = 60000; // atualiza sozinho a cada 60s
 
 // -------- referências de elementos --------
@@ -196,8 +207,13 @@ let chartTipo, chartHotel;
 let autoTimer;
 let lastCsvText = null;   // último conteúdo já renderizado, para só re-renderizar quando mudar
 let lastRenderAt = null;
+let tokenClient;
+let accessToken = null;
+let tokenExpiresAt = 0;
+const loginBtn = document.getElementById('loginBtn');
 
 document.getElementById('refreshBtn').addEventListener('click', () => loadFromSheet());
+loginBtn.addEventListener('click', () => tokenClient && tokenClient.requestAccessToken());
 fileInput.addEventListener('change', e => { if (e.target.files.length) loadFromFile(e.target.files[0]); });
 
 // -------- abas --------
@@ -216,47 +232,91 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
   });
 });
 
-// -------- carregamento a partir do Google Sheets --------
+// -------- autenticação --------
+function initAuth(){
+  if (!window.google || !google.accounts || !google.accounts.oauth2) {
+    showLoginNeeded('Não foi possível carregar o login do Google');
+    return;
+  }
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: CLIENT_ID,
+    scope: SCOPE,
+    hosted_domain: ALLOWED_DOMAIN,
+    callback: (resp) => {
+      if (resp.error) { showLoginNeeded('Login não concluído: ' + resp.error); return; }
+      accessToken = resp.access_token;
+      // o token do Google dura ~1h; considera vencido um minuto antes
+      tokenExpiresAt = Date.now() + (Number(resp.expires_in) - 60) * 1000;
+      loginBtn.hidden = true;
+      loadFromSheet();
+    },
+    error_callback: (err) => showLoginNeeded('Login cancelado ou bloqueado (' + (err.type || 'erro') + ')'),
+  });
+  showLoginNeeded();
+}
+
+function showLoginNeeded(motivo){
+  clearTimeout(autoTimer);
+  accessToken = null;
+  loginBtn.hidden = false;
+  statusDot.className = motivo ? 'dot err' : 'dot';
+  statusText.textContent = motivo
+    ? motivo + ' — clique em "Entrar com Google"'
+    : 'Clique em "Entrar com Google" para carregar os dados da planilha';
+  if (motivo) errorBox.style.display = 'block';
+}
+
+// -------- carregamento a partir do Google Sheets (API autenticada) --------
 async function loadFromSheet(){
+  if (!accessToken || Date.now() > tokenExpiresAt) {
+    showLoginNeeded(accessToken ? 'Sessão expirada' : '');
+    return;
+  }
   statusDot.className = 'dot';
   statusText.textContent = 'Verificando planilha…';
   try {
-    const res = await fetch(CSV_URL + '&_=' + Date.now(), { cache: 'no-store' });
+    const res = await fetch(API_URL, {
+      headers: { Authorization: 'Bearer ' + accessToken },
+      cache: 'no-store',
+    });
+    if (res.status === 401) { showLoginNeeded('Sessão expirada'); return; }
+    if (res.status === 403) throw new Error('sua conta não tem acesso à planilha');
+    if (res.status === 400 || res.status === 404) throw new Error('planilha ou aba "' + SHEET_NAME + '" não encontrada');
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    const csvText = await res.text();
-    if (/^</.test(csvText.trim())) {
-      // resposta começou com "<" (HTML de login/erro) em vez de CSV
-      throw new Error('Planilha não está pública');
-    }
+
+    const values = (await res.json()).values || [];
+    const snapshot = JSON.stringify(values);
 
     const now = new Date();
     errorBox.style.display = 'none';
     statusDot.className = 'dot ok';
 
-    if (csvText === lastCsvText) {
+    if (snapshot === lastCsvText) {
       // nada mudou na planilha desde a última renderização: não redesenha o painel
       statusText.textContent = 'Sem dados novos (verificado às ' + now.toLocaleTimeString('pt-BR') +
         (lastRenderAt ? ', última atualização às ' + lastRenderAt.toLocaleTimeString('pt-BR') : '') +
         ') — nova verificação em ' + (REFRESH_MS/1000) + 's';
-      return;
+    } else {
+      // primeira linha = cabeçalho; as demais viram objetos { coluna: valor }
+      const [header = [], ...rows] = values;
+      const data = rows
+        .filter(r => r.some(c => String(c).trim() !== ''))
+        .map(r => Object.fromEntries(header.map((h, i) => [h, r[i] ?? ''])));
+      if (!data.length) throw new Error('aba "' + SHEET_NAME + '" vazia');
+
+      renderDashboard(data);
+      lastCsvText = snapshot;
+      lastRenderAt = now;
+      statusText.textContent = 'Atualizado às ' + now.toLocaleTimeString('pt-BR') +
+        ' — ' + data.length + ' registros (verifica novidades a cada ' + (REFRESH_MS/1000) + 's)';
     }
-
-    const parsed = Papa.parse(csvText, { header: true, skipEmptyLines: true });
-    if (!parsed.data.length) throw new Error('Planilha vazia ou aba "Base" não encontrada');
-
-    renderDashboard(parsed.data);
-    lastCsvText = csvText;
-    lastRenderAt = now;
-    statusText.textContent = 'Atualizado às ' + now.toLocaleTimeString('pt-BR') +
-      ' — ' + parsed.data.length + ' registros (verifica novidades a cada ' + (REFRESH_MS/1000) + 's)';
   } catch (err) {
     statusDot.className = 'dot err';
     statusText.textContent = 'Falha ao atualizar automaticamente (' + err.message + ')';
     errorBox.style.display = 'block';
-  } finally {
-    clearTimeout(autoTimer);
-    autoTimer = setTimeout(loadFromSheet, REFRESH_MS);
   }
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(loadFromSheet, REFRESH_MS);
 }
 
 // -------- carregamento manual (fallback) --------
@@ -396,7 +456,7 @@ function renderDashboard(rows){
 }
 
 // -------- início --------
-loadFromSheet();
+initAuth();
 </script>
 
 </body>

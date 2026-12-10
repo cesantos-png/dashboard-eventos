@@ -28,6 +28,13 @@ contas da empresa.
 6. Autorize quando pedido e copie a **URL do app da Web** (termina em `/exec`). Esse é o link do painel.
 7. Na planilha, deixe **Compartilhar → Acesso geral = Restrito**.
 
+## Menu "Dashboard" na planilha
+
+O `Code.gs` cria um menu **Dashboard → Abrir dashboard** na barra da planilha, que abre o
+painel numa nova aba. Depois de publicar, cole a URL `/exec` na constante `DASHBOARD_URL`
+do `Code.gs`. O menu aparece para quem pode **editar** a planilha, e cada pessoa autoriza
+o script na primeira vez que usa o menu.
+
 ## Como atualizar depois de mudar o código
 
 Cole os arquivos alterados no editor e vá em **Implantar → Gerenciar implantações →

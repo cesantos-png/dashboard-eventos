@@ -2,8 +2,8 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
+<base target="_top">
 <title>Dashboard do Evento</title>
-<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.js"></script>
 <style>
@@ -113,7 +113,7 @@
   <img src="https://drive.google.com/thumbnail?id=1LfX2z5tfCOmrxV4S58ZvRlucQM74xtj6&sz=w1000" alt="AHI">
   <div>
     <h1>Registros de Cadastros</h1>
-    <p>Dados lidos diretamente da planilha Google Sheets. O painel se atualiza automaticamente.</p>
+    <p>Dados lidos diretamente da planilha Google Sheets (acesso restrito à conta da empresa). O painel se atualiza automaticamente.</p>
   </div>
 </header>
 
@@ -126,8 +126,8 @@
 
   <div id="errorBox">
     <b>Não foi possível ler a planilha automaticamente.</b>
-    Verifique se ela está compartilhada como "Qualquer pessoa com o link — Leitor"
-    (Compartilhar → Acesso geral) e clique em "Atualizar agora".
+    Clique em "Atualizar agora" para tentar de novo. Se o erro continuar, avise o responsável
+    pelo painel.
     Como alternativa, carregue o arquivo manualmente:
     <br><input type="file" id="fileInput" accept=".xlsx,.xls,.csv">
   </div>
@@ -182,9 +182,7 @@
 
 <script>
 // -------- configuração da fonte de dados --------
-const SHEET_ID     = '1YpbQ2k3uSBfVhu4Ryfp8ZNH4HJwfIR2qQjHhuz9Hy4o';
-const SHEET_NAME    = 'Base';
-const CSV_URL       = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(SHEET_NAME)}`;
+const SHEET_NAME    = 'Base'; // usado só no carregamento manual de arquivo e nas mensagens
 const REFRESH_MS    = 60000; // atualiza sozinho a cada 60s
 
 // -------- referências de elementos --------
@@ -216,47 +214,53 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
   });
 });
 
-// -------- carregamento a partir do Google Sheets --------
+// -------- leitura da planilha (executada no servidor do Apps Script) --------
+function fetchSheetValues(){
+  return new Promise((resolve, reject) => {
+    google.script.run
+      .withSuccessHandler(resolve)
+      .withFailureHandler(err => reject(new Error(err && err.message ? err.message : String(err))))
+      .getSheetValues();
+  });
+}
+
 async function loadFromSheet(){
   statusDot.className = 'dot';
   statusText.textContent = 'Verificando planilha…';
   try {
-    const res = await fetch(CSV_URL + '&_=' + Date.now(), { cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const csvText = await res.text();
-    if (/^</.test(csvText.trim())) {
-      // resposta começou com "<" (HTML de login/erro) em vez de CSV
-      throw new Error('Planilha não está pública');
-    }
+    const values = await fetchSheetValues();
+    const snapshot = JSON.stringify(values);
 
     const now = new Date();
     errorBox.style.display = 'none';
     statusDot.className = 'dot ok';
 
-    if (csvText === lastCsvText) {
+    if (snapshot === lastCsvText) {
       // nada mudou na planilha desde a última renderização: não redesenha o painel
       statusText.textContent = 'Sem dados novos (verificado às ' + now.toLocaleTimeString('pt-BR') +
         (lastRenderAt ? ', última atualização às ' + lastRenderAt.toLocaleTimeString('pt-BR') : '') +
         ') — nova verificação em ' + (REFRESH_MS/1000) + 's';
-      return;
+    } else {
+      // primeira linha = cabeçalho; as demais viram objetos { coluna: valor }
+      const [header = [], ...rows] = values;
+      const data = rows
+        .filter(r => r.some(c => String(c).trim() !== ''))
+        .map(r => Object.fromEntries(header.map((h, i) => [h, r[i] ?? ''])));
+      if (!data.length) throw new Error('aba "' + SHEET_NAME + '" vazia');
+
+      renderDashboard(data);
+      lastCsvText = snapshot;
+      lastRenderAt = now;
+      statusText.textContent = 'Atualizado às ' + now.toLocaleTimeString('pt-BR') +
+        ' — ' + data.length + ' registros (verifica novidades a cada ' + (REFRESH_MS/1000) + 's)';
     }
-
-    const parsed = Papa.parse(csvText, { header: true, skipEmptyLines: true });
-    if (!parsed.data.length) throw new Error('Planilha vazia ou aba "Base" não encontrada');
-
-    renderDashboard(parsed.data);
-    lastCsvText = csvText;
-    lastRenderAt = now;
-    statusText.textContent = 'Atualizado às ' + now.toLocaleTimeString('pt-BR') +
-      ' — ' + parsed.data.length + ' registros (verifica novidades a cada ' + (REFRESH_MS/1000) + 's)';
   } catch (err) {
     statusDot.className = 'dot err';
     statusText.textContent = 'Falha ao atualizar automaticamente (' + err.message + ')';
     errorBox.style.display = 'block';
-  } finally {
-    clearTimeout(autoTimer);
-    autoTimer = setTimeout(loadFromSheet, REFRESH_MS);
   }
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(loadFromSheet, REFRESH_MS);
 }
 
 // -------- carregamento manual (fallback) --------
